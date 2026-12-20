@@ -772,10 +772,64 @@ function dragonSwap(){
  showStatus('No safe dragon-swap is available.');
 }
 
+
+let stockfishWorker = null;
+let engineReady = false;
+
+$('engine').addEventListener('click', () => {
+  if (stockfishWorker) {
+    $('status').textContent = 'Stockfish is already loaded.';
+    return;
+  }
+
+  $('status').textContent = 'Loading Stockfish 19...';
+
+  try {
+    stockfishWorker = new Worker(
+      'stockfish-19-lite-single.js'
+    );
+
+    stockfishWorker.onmessage = (event) => {
+      const line = String(event.data);
+
+      if (line === 'uciok') {
+        stockfishWorker.postMessage('isready');
+      }
+
+      if (line === 'readyok') {
+        engineReady = true;
+        $('status').textContent =
+          'Stockfish 19 is ready! Testing a move...';
+
+        stockfishWorker.postMessage('position startpos');
+        stockfishWorker.postMessage('go depth 8');
+      }
+
+      if (line.startsWith('bestmove')) {
+        $('status').textContent =
+          'Stockfish 19 works! ' + line;
+      }
+    };
+
+    stockfishWorker.onerror = () => {
+      $('status').textContent =
+        'Engine loading failed. Check the engine files.';
+      stockfishWorker = null;
+    };
+
+    stockfishWorker.postMessage('uci');
+
+  } catch (error) {
+    $('status').textContent = 'Could not start Stockfish.';
+    stockfishWorker = null;
+  }
+});
+
 $('swap').addEventListener('click',dragonSwap);
 $('reset').addEventListener('click',setup);
 
 setup();
+
 
 })();
 </script>
