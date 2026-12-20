@@ -1,0 +1,782 @@
+
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Dragon Chess 3.4</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;padding:14px;background:#101827;color:#f4f6fb;font:16px system-ui,sans-serif}
+h1{font-size:24px;margin:0 0 6px}
+p{color:#cbd5e1;line-height:1.4}
+#status,.panel{background:#202c3e;border-radius:12px;padding:12px;margin:12px 0}
+#board{display:grid;grid-template-columns:repeat(8,1fr);width:min(94vw,560px);aspect-ratio:1;border:4px solid #9a7954;border-radius:7px;overflow:hidden;margin:14px auto}
+.square{border:0;padding:0;display:grid;place-items:center;position:relative;font-size:clamp(23px,8vw,48px);min-width:0;min-height:0}
+.light{background:#e8d8b8}
+.dark{background:#78916e}
+.selected{outline:4px solid #facc15;outline-offset:-4px}
+.target:after{content:"";position:absolute;width:24%;height:24%;border-radius:50%;background:#166534;opacity:.65}
+.capture:after{content:"";position:absolute;inset:4px;border:4px solid #166534;border-radius:50%;opacity:.65}
+.action{background:#39465a;color:white;border:1px solid #64748b;border-radius:10px;padding:11px 13px;margin:3px;font-size:15px}
+.small{font-size:13px;color:#cbd5e1}
+</style>
+</head>
+<body>
+
+<h1>🐉 Dragon Chess 3.4</h1>
+<p>Legal chess moves, castling, check/checkmate, en passant and dragon abilities. Select a piece, then a highlighted square. To dragon-swap, select your king and press the swap button.</p>
+
+<div id="status">Preparing board…</div>
+<div id="board"></div>
+
+<div>
+<button class="action" id="swap">King dragon-swap</button>
+<button class="action" id="reset">Reset game</button>
+</div>
+
+<div class="panel">
+<b>Selected piece</b>
+<div id="info">Select a piece.</div>
+</div>
+
+<div class="panel">
+<b>Rules</b>
+<p class="small">
+Queen unlocks after 20 full moves. Bishop and queen captures ignite lethal 💥 fire rays. Pawn fire is lethal 🔥. Each pawn tracks its own moves; on its third move, all pawns ignite the square ahead. Bishop captures ignite both diagonals. Knight gets two legal jumps per turn. Attacking the queen burns the attacker, except knights and kings. Capturing a rook removes the capturer and creates an egg on that rook's original square; it hatches after 10 turns of its owner's side when the square is empty. Capturing the egg destroys it permanently. If a rook linked to the king is captured or burned, the king disappears too. King may swap with a friendly non-pawn dragon if the resulting king position is safe. Normal castling is supported. Friendly fire does not burn your own pieces. Fire puts kings in check but never burns them.
+</p>
+</div>
+
+<script>
+(()=>{
+"use strict";
+
+const glyph={
+ wk:"♔",wq:"♕",wr:"♖",wb:"♗",wn:"♘",wp:"♙",
+ bk:"♚",bq:"♛",br:"♜",bb:"♝",bn:"♞",bp:"♟"
+};
+
+const $=id=>document.getElementById(id);
+const inside=(r,c)=>r>=0&&r<8&&c>=0&&c<8;
+const key=(r,c)=>r+","+c;
+
+const B=[[-1,-1],[-1,1],[1,-1],[1,1]];
+const R=[[-1,0],[1,0],[0,-1],[0,1]];
+const N=[[-2,-1],[-2,1],[-1,-2],[-1,2],[1,-2],[1,2],[2,-1],[2,1]];
+
+let board,turn,selected,fire,ply,knightMoves,eggs,ep,gameOver,nextId;
+
+function piece(code){
+ return {code,id:nextId++,moves:0,home:null,moved:false,bondKingId:null};
+}
+
+function setup(){
+ nextId=1;
+ board=Array.from({length:8},()=>Array(8).fill(null));
+
+ const back=['r','n','b','q','k','b','n','r'];
+
+ for(let c=0;c<8;c++){
+  board[0][c]=piece('b'+back[c]);
+  board[1][c]=piece('bp');
+  board[6][c]=piece('wp');
+  board[7][c]=piece('w'+back[c]);
+
+  board[0][c].home=[0,c];
+  board[7][c].home=[7,c];
+ }
+
+ turn='w';
+ selected=null;
+ fire={};
+ ply=0;
+ knightMoves=0;
+ eggs=[];
+ ep=null;
+ gameOver=false;
+
+ draw();
+ $('status').textContent='White to move · Queen unlocks after 20 full moves';
+}
+
+const at=(r,c)=>inside(r,c)?board[r][c]:null;
+const code=(r,c)=>at(r,c)?.code||null;
+
+function kingPos(color){
+ for(let r=0;r<8;r++)
+  for(let c=0;c<8;c++)
+   if(code(r,c)===color+'k')return [r,c];
+ return null;
+}
+
+function fireThreatened(r,c,color){
+ const f=fire[key(r,c)];
+ if(!f)return false;
+
+ const enemy=color==='w'?'b':'w';
+ return !!(f[enemy]&&f[enemy].lethal);
+}
+
+function attacked(r,c,by){
+ for(let y=0;y<8;y++){
+  for(let x=0;x<8;x++){
+   const p=at(y,x);
+   if(!p||p.code[0]!==by)continue;
+
+   const t=p.code[1];
+   const dr=r-y;
+   const dc=c-x;
+
+   if(t==='p'){
+    if(dr===(by==='w'?-1:1)&&Math.abs(dc)===1)return true;
+    continue;
+   }
+
+   if(t==='n'&&(
+    (Math.abs(dr)===2&&Math.abs(dc)===1)||
+    (Math.abs(dr)===1&&Math.abs(dc)===2)
+   ))return true;
+
+   if(t==='k'&&Math.max(Math.abs(dr),Math.abs(dc))===1)return true;
+
+   if(t==='b'||t==='r'||t==='q'){
+    const diagonal=Math.abs(dr)===Math.abs(dc)&&dr!==0;
+    const straight=(dr===0)!==(dc===0);
+
+    if((t==='b'&&!diagonal)||
+       (t==='r'&&!straight)||
+       (t==='q'&&!diagonal&&!straight))continue;
+
+    const sr=Math.sign(dr);
+    const sc=Math.sign(dc);
+    let yy=y+sr,xx=x+sc,clear=true;
+
+    while(yy!==r||xx!==c){
+     if(code(yy,xx)){clear=false;break;}
+     yy+=sr;
+     xx+=sc;
+    }
+
+    if(clear)return true;
+   }
+  }
+ }
+ return false;
+}
+
+function inCheck(color){
+ const k=kingPos(color);
+ if(!k)return true;
+
+ return attacked(k[0],k[1],color==='w'?'b':'w')||
+        fireThreatened(k[0],k[1],color);
+}
+
+function eggAt(r,c){
+ return eggs.find(e=>e.r===r&&e.c===c);
+}
+
+function canCastle(r,c,side){
+ const p=at(r,c);
+ if(!p||p.code[1]!=='k'||p.moved)return false;
+
+ const color=p.code[0];
+ const home=color==='w'?7:0;
+
+ if(r!==home||c!==4||inCheck(color))return false;
+
+ const rookCol=side==='K'?7:0;
+ const rook=at(home,rookCol);
+
+ if(!rook||rook.code!==color+'r'||rook.moved)return false;
+
+ const between=side==='K'?[5,6]:[1,2,3];
+
+ for(const col of between){
+  if(code(home,col)||eggAt(home,col))return false;
+ }
+
+ const transit=side==='K'?[5,6]:[3,2];
+ const king=board[home][4];
+
+ board[home][4]=null;
+
+ let safe=true;
+
+ for(const col of transit){
+  board[home][col]=king;
+  if(inCheck(color))safe=false;
+  board[home][col]=null;
+  if(!safe)break;
+ }
+
+ board[home][4]=king;
+ return safe;
+}
+
+function pseudo(r,c){
+ const p=at(r,c);
+ if(!p||p.code[0]!==turn)return [];
+
+ const color=p.code[0];
+ const t=p.code[1];
+ const out=[];
+
+ if(t==='q'&&ply<40)return out;
+
+ const push=(rr,cc,flag='')=>{
+  if(!inside(rr,cc))return;
+
+  const q=at(rr,cc);
+  const egg=eggAt(rr,cc);
+
+  if(q&&q.code[0]===color)return;
+  if(egg&&egg.color===color)return;
+
+  if(egg&&egg.color!==color){
+   out.push({r:rr,c:cc,flag:'egg'});
+   return;
+  }
+
+  out.push({r:rr,c:cc,flag});
+ };
+
+ if(t==='p'){
+  const d=color==='w'?-1:1;
+  const rr=r+d;
+
+  if(inside(rr,c)&&!code(rr,c)&&!eggAt(rr,c)){
+   push(rr,c);
+
+   if((color==='w'&&r===6)||(color==='b'&&r===1)){
+    if(!code(r+2*d,c)&&!eggAt(r+2*d,c))
+     push(r+2*d,c,'double');
+   }
+  }
+
+  for(const dc of [-1,1]){
+   const cc=c+dc;
+   if(!inside(rr,cc))continue;
+
+   if(code(rr,cc)&&code(rr,cc)[0]!==color){
+    push(rr,cc);
+   }else if(ep&&ep.r===rr&&ep.c===cc){
+    push(rr,cc,'ep');
+   }
+  }
+
+ }else if(t==='n'){
+  for(const [dr,dc] of N)push(r+dr,c+dc);
+
+ }else{
+  const dirs=t==='b'?B:t==='r'?R:[...B,...R];
+
+  for(const [dr,dc] of dirs){
+   if(t==='k'&&Math.max(Math.abs(dr),Math.abs(dc))!==1)continue;
+
+   for(let k=1;k<8;k++){
+    const rr=r+dr*k;
+    const cc=c+dc*k;
+
+    if(!inside(rr,cc))break;
+
+    const q=code(rr,cc);
+    const e=eggAt(rr,cc);
+
+    if(q&&q[0]===color)break;
+    if(e&&e.color===color)break;
+
+    push(rr,cc);
+
+    if(q||e||t==='k')break;
+   }
+  }
+ }
+
+ if(t==='k'&&canCastle(r,c,'K'))push(r,6,'castleK');
+ if(t==='k'&&canCastle(r,c,'Q'))push(r,2,'castleQ');
+
+ return out;
+}
+
+function addFire(r,c,n,lethal,owner,icon){
+ if(!inside(r,c))return;
+
+ const k=key(r,c);
+ if(!fire[k])fire[k]={};
+
+ const old=fire[k][owner]||{left:0,lethal:false,icon};
+
+ fire[k][owner]={
+  left:Math.max(old.left,n),
+  lethal:old.lethal||lethal,
+  icon:icon||old.icon||'💥'
+ };
+}
+
+function igniteRays(r,c,dirs,owner){
+ for(const [dr,dc] of dirs){
+  for(let k=1;k<8;k++){
+   const rr=r+dr*k;
+   const cc=c+dc*k;
+
+   if(!inside(rr,cc))break;
+
+   addFire(rr,cc,2,true,owner,'💥');
+
+   if(code(rr,cc)||eggAt(rr,cc))break;
+  }
+ }
+}
+
+function removeLinkedKing(p){
+ if(!p||p.bondKingId==null)return;
+
+ for(let r=0;r<8;r++){
+  for(let c=0;c<8;c++){
+   const q=board[r][c];
+   if(q&&q.id===p.bondKingId){
+    board[r][c]=null;
+    return;
+   }
+  }
+ }
+}
+
+function removePieceAt(r,c){
+ const p=board[r][c];
+ if(!p)return;
+
+ removeLinkedKing(p);
+ board[r][c]=null;
+}
+
+function rawMove(sr,sc,m,simulation=false){
+ const p=board[sr][sc];
+ const captured=board[m.r][m.c];
+ const egg=eggAt(m.r,m.c);
+ const wasEp=m.flag==='ep';
+
+ p.moved=true;
+
+ board[m.r][m.c]=p;
+ board[sr][sc]=null;
+
+ if(wasEp){
+  removePieceAt(m.r+(p.code[0]==='w'?1:-1),m.c);
+ }
+
+ if(egg){
+  eggs=eggs.filter(e=>e!==egg);
+ }
+
+ if(captured&&captured.code[1]==='r'){
+  removeLinkedKing(captured);
+  board[m.r][m.c]=null;
+
+  const home=captured.home||
+   [captured.code[0]==='w'?7:0,sc];
+
+  if(!eggAt(home[0],home[1])){
+   eggs.push({
+    color:captured.code[0],
+    r:home[0],
+    c:home[1],
+    wait:10
+   });
+  }
+ }
+
+ if(m.flag==='castleK'||m.flag==='castleQ'){
+  const row=sr;
+  const rookFrom=m.flag==='castleK'?7:0;
+  const rookTo=m.flag==='castleK'?5:3;
+
+  const rook=board[row][rookFrom];
+  board[row][rookTo]=rook;
+  board[row][rookFrom]=null;
+
+  if(rook)rook.moved=true;
+ }
+
+ if(p.code[1]==='p'){
+  p.moves++;
+
+  if(p.moves===3){
+   for(let y=0;y<8;y++){
+    for(let x=0;x<8;x++){
+     const pawn=at(y,x);
+
+     if(pawn&&pawn.code[1]==='p'){
+      const d=pawn.code[0]==='w'?-1:1;
+      addFire(y+d,x,2,true,pawn.code[0],'🔥');
+     }
+    }
+   }
+   p.moves=0;
+  }
+ }
+
+ if(p.code[1]==='b'&&captured){
+  igniteRays(m.r,m.c,B,p.code[0]);
+ }
+
+ if(p.code[1]==='q'&&captured){
+  igniteRays(m.r,m.c,[...B,...R],p.code[0]);
+ }
+
+ if(m.flag==='double'){
+  ep={
+   r:(sr+m.r)/2,
+   c:sc,
+   pawnRow:m.r,
+   pawnCol:sc,
+   color:p.code[0]
+  };
+ }else{
+  ep=null;
+ }
+
+ if(!simulation&&p.code[1]==='p'&&
+   ((p.code[0]==='w'&&m.r===0)||
+    (p.code[0]==='b'&&m.r===7))){
+
+  let q=(prompt('Promote to q, r, b or n:','q')||'q').toLowerCase();
+
+  p.code=p.code[0]+(['q','r','b','n'].includes(q)?q:'q');
+  p.moves=0;
+ }
+}
+
+function cloneFire(source){
+ const result={};
+ for(const k of Object.keys(source)){
+  result[k]={};
+  for(const color of Object.keys(source[k])){
+   result[k][color]={...source[k][color]};
+  }
+ }
+ return result;
+}
+
+function simulateLegal(sr,sc,m){
+ const oldBoard=board.map(row=>row.slice());
+ const oldFire=fire;
+ const oldEggs=eggs;
+ const oldEp=ep;
+
+ const states=[];
+
+ for(let r=0;r<8;r++){
+  for(let c=0;c<8;c++){
+   const p=board[r][c];
+   if(p)states.push({
+    p,
+    moves:p.moves,
+    moved:p.moved,
+    code:p.code,
+    bondKingId:p.bondKingId
+   });
+  }
+ }
+
+ fire=cloneFire(fire);
+ eggs=eggs.map(e=>({...e}));
+ ep=ep?{...ep}:null;
+
+ rawMove(sr,sc,m,true);
+
+ const safe=!inCheck(turn);
+
+ board=oldBoard;
+ fire=oldFire;
+ eggs=oldEggs;
+ ep=oldEp;
+
+ for(const s of states){
+  s.p.moves=s.moves;
+  s.p.moved=s.moved;
+  s.p.code=s.code;
+  s.p.bondKingId=s.bondKingId;
+ }
+
+ return safe;
+}
+
+function legalMoves(r,c){
+ return pseudo(r,c).filter(m=>simulateLegal(r,c,m));
+}
+
+function tickFire(){
+ for(const k of Object.keys(fire)){
+  const [r,c]=k.split(',').map(Number);
+  const f=fire[k];
+  const occupant=at(r,c);
+
+  for(const owner of ['w','b']){
+   const flame=f[owner];
+   if(!flame)continue;
+
+   if(flame.lethal&&occupant&&occupant.code[0]!==owner&&occupant.code[1]!=='k'){
+    removePieceAt(r,c);
+   }
+
+   flame.left--;
+   if(flame.left<=0)delete f[owner];
+  }
+
+  if(!f.w&&!f.b)delete fire[k];
+ }
+}
+
+function tickEggs(){
+ for(const e of eggs){
+  if(e.color===turn&&e.wait>0)e.wait--;
+
+  if(e.wait===0&&!code(e.r,e.c)){
+   const newRook=piece(e.color+'r');
+   newRook.home=[e.r,e.c];
+   board[e.r][e.c]=newRook;
+   e.done=true;
+  }
+ }
+
+ eggs=eggs.filter(e=>!e.done);
+}
+
+function canDragonSwap(){
+ const k=kingPos(turn);
+ if(!k)return false;
+
+ const [kr,kc]=k;
+
+ for(let r=0;r<8;r++){
+  for(let c=0;c<8;c++){
+   const p=at(r,c);
+
+   if(!p||p.code[0]!==turn||p.code[1]==='k'||p.code[1]==='p'||
+      (p.code[1]==='q'&&ply<40))continue;
+
+   const king=board[kr][kc];
+   const dragon=board[r][c];
+
+   board[kr][kc]=dragon;
+   board[r][c]=king;
+
+   const safe=!inCheck(turn);
+
+   board[kr][kc]=king;
+   board[r][c]=dragon;
+
+   if(safe)return true;
+  }
+ }
+
+ return false;
+}
+
+function hasAnyLegalMove(){
+ for(let r=0;r<8;r++){
+  for(let c=0;c<8;c++){
+   if(code(r,c)?.[0]!==turn)continue;
+
+   for(const m of pseudo(r,c)){
+    if(simulateLegal(r,c,m))return true;
+   }
+  }
+ }
+
+ return canDragonSwap();
+}
+
+function showStatus(msg){
+ const check=inCheck(turn);
+
+ if(!hasAnyLegalMove()){
+  gameOver=true;
+  $('status').textContent=check
+   ?'CHECKMATE! '+(turn==='w'?'Black':'White')+' wins.'
+   :'STALEMATE — draw.';
+  return;
+ }
+
+ $('status').textContent=msg||
+  ((turn==='w'?'White':'Black')+' to move'+
+   (check?' — CHECK!':'')+
+   (ply<40?' · Queen unlocks after '+Math.ceil((40-ply)/2)+' full moves':''));
+}
+
+function draw(){
+ const el=$('board');
+ el.textContent='';
+
+ const moves=selected?legalMoves(selected[0],selected[1]):[];
+
+ for(let r=0;r<8;r++){
+  for(let c=0;c<8;c++){
+   const b=document.createElement('button');
+
+   b.className='square '+((r+c)%2?'dark':'light');
+
+   if(selected&&selected[0]===r&&selected[1]===c){
+    b.classList.add('selected');
+   }
+
+   const m=moves.some(x=>x.r===r&&x.c===c);
+
+   if(m){
+    b.classList.add(board[r][c]||eggAt(r,c)?'capture':'target');
+   }
+
+   const f=fire[key(r,c)];
+   let fireIcon='';
+
+   if(f){
+    const flames=Object.values(f);
+    fireIcon=flames.some(x=>x.icon==='💥')?'💥':'🔥';
+   }
+
+   b.textContent=fireIcon
+    ?fireIcon
+    :eggAt(r,c)
+     ?'🥚'
+     :code(r,c)
+      ?(code(r,c)[1]==='q'&&ply<40?'🥚':glyph[code(r,c)])
+      :'';
+
+   b.addEventListener('click',()=>tap(r,c));
+   el.appendChild(b);
+  }
+ }
+
+ $('info').textContent=selected
+  ?'Selected: '+code(selected[0],selected[1])
+  :'Select one of your pieces.';
+}
+
+function finishTurn(){
+ tickFire();
+ ply++;
+ turn=turn==='w'?'b':'w';
+ knightMoves=0;
+ tickEggs();
+ selected=null;
+ draw();
+ showStatus();
+}
+
+function tap(r,c){
+ if(gameOver)return;
+
+ if(!selected){
+  if(code(r,c)?.[0]===turn){
+   selected=[r,c];
+   draw();
+  }
+  return;
+ }
+
+ const [sr,sc]=selected;
+
+ if(sr===r&&sc===c){
+  selected=null;
+  draw();
+  return;
+ }
+
+ if(code(r,c)?.[0]===turn){
+  selected=[r,c];
+  draw();
+  return;
+ }
+
+ const m=legalMoves(sr,sc).find(x=>x.r===r&&x.c===c);
+
+ if(!m){
+  showStatus('Illegal move. You must make a legal move that resolves check.');
+  return;
+ }
+
+ const p=board[sr][sc];
+ const target=board[r][c];
+
+ if(p.code[1]==='q'&&ply<40){
+  showStatus('Queen is still an egg.');
+  return;
+ }
+
+ // Queen defensive fire: attacking pieces burn instead of capturing her.
+ if(target&&target.code[1]==='q'&&target.code[0]!==p.code[0]&&
+    p.code[1]!=='n'&&p.code[1]!=='k'){
+  removePieceAt(sr,sc);
+  finishTurn();
+  return;
+ }
+
+ rawMove(sr,sc,m);
+
+ if(p.code[1]==='n'){
+  knightMoves++;
+
+  if(knightMoves<2){
+   selected=[r,c];
+   draw();
+   showStatus('Knight Dragon: one more move.');
+   return;
+  }
+ }
+
+ finishTurn();
+}
+
+function dragonSwap(){
+ if(!selected||code(selected[0],selected[1])!==turn+'k'){
+  showStatus('Select your king first.');
+  return;
+ }
+
+ const [kr,kc]=selected;
+
+ for(let r=0;r<8;r++){
+  for(let c=0;c<8;c++){
+   const p=at(r,c);
+
+   if(!p||p.code[0]!==turn||p.code[1]==='k'||p.code[1]==='p'||
+      (p.code[1]==='q'&&ply<40))continue;
+
+   const oldK=board[kr][kc];
+   const oldD=board[r][c];
+
+   board[kr][kc]=oldD;
+   board[r][c]=oldK;
+
+   const safe=!inCheck(turn);
+
+   board[kr][kc]=oldK;
+   board[r][c]=oldD;
+
+   if(safe){
+    if(oldD.code[1]==='r'){
+     oldD.bondKingId=oldK.id;
+    }
+
+    board[kr][kc]=oldD;
+    board[r][c]=oldK;
+    finishTurn();
+    return;
+   }
+  }
+ }
+
+ showStatus('No safe dragon-swap is available.');
+}
+
+$('swap').addEventListener('click',dragonSwap);
+$('reset').addEventListener('click',setup);
+
+setup();
+
+})();
+</script>
+</body>
+</html>
